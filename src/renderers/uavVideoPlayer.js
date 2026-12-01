@@ -1,20 +1,19 @@
 /**
  * High-Definition Annotated UAV Aerial Video Feed & EO-IR Gimbal HUD
- * Uses a pre-baked 512px hillshaded orthophoto/SAR cache with smooth affine tracking,
- * projected GIS roads/buildings, corner-bracket TensorRT-style bounding boxes,
- * compass heading tape, and artificial horizon reticle.
+ * Reuses terrainTextureBuilder for 512px hillshaded ortho/SAR rendering,
+ * supports live client-side CV detection on uploaded frames, and PNG snapshot export.
  */
-import { projectEnuToPixel } from '../core/georeferencing.js';
+import { projectEnuToPixel, georeferenceBoundingBox } from '../core/georeferencing.js';
+import { detectObjectsInImage } from '../core/edgeDetector.js';
 import {
+  MISSION_ORIGIN,
   GROUND_TRUTH_OBJECTS,
   TRUE_BORESIGHT_DRIFT,
   CAMERA_INTRINSICS,
   CAMERA_DISTORTION,
-  GIS_NODES,
-  GIS_ROADS,
-  getTerrainHeightEnu,
-  getFloodDepthAtEnu
+  getTerrainHeightEnu
 } from '../data/scenarioData.js';
+import { renderSatelliteTerrainCanvas } from './terrainTextureBuilder.js';
 
 const CLASS_COLORS = {
   person: '#ff4d6d',
@@ -30,6 +29,7 @@ export class UavVideoPlayer {
     this.onSelectEntity = onSelectEntity;
     this.renderedBoxes = [];
     this.uploadedImage = null;
+    this.uploadedDetections = [];
 
     this.orthoCanvas = document.createElement('canvas');
     this.orthoKey = '';
@@ -51,12 +51,46 @@ export class UavVideoPlayer {
     });
   }
 
-  setUploadedFrame(imgElement) {
+  /**
+   * Loads a custom user image and runs client-side edge CV detection + georeferencing.
+   */
+  setUploadedFrame(imgElement, activeTelemetry = null) {
     this.uploadedImage = imgElement;
+    const rawBoxes = detectObjectsInImage(imgElement, {
+      targetWidth: CAMERA_INTRINSICS.width,
+      targetHeight: CAMERA_INTRINSICS.height
+    });
+    const telemetry = activeTelemetry || this.store.getState().currentTelemetry;
+    this.uploadedDetections = rawBoxes.map((det) => {
+      let worldCoordinates = [MISSION_ORIGIN.lat, MISSION_ORIGIN.lon, 0];
+      let positionalErrorEstimateM = 2.5;
+      if (telemetry) {
+        const geo = georeferenceBoundingBox({
+          bbox: det.bbox,
+          telemetry,
+          origin: MISSION_ORIGIN,
+          getTerrainHeightEnu,
+          boresightBias: this.store.getState().calibrationApplied ? TRUE_BORESIGHT_DRIFT : null
+        });
+        worldCoordinates = geo.worldCoordinates;
+        positionalErrorEstimateM = geo.positionalErrorEstimateM;
+      }
+      return {
+        ...det,
+        worldCoordinates,
+        positionalErrorEstimateM
+      };
+    });
+    return this.uploadedDetections.length;
   }
 
   clearUploadedFrame() {
     this.uploadedImage = null;
+    this.uploadedDetections = [];
+  }
+
+  exportSnapshotDataUrl() {
+    return this.canvas.toDataURL('image/png');
   }
 
   _ensureOrthoCache(state) {
@@ -64,103 +98,15 @@ export class UavVideoPlayer {
     if (this.orthoKey === key) return;
     this.orthoKey = key;
 
-    const size = 512;
-    this.orthoCanvas.width = size;
-    this.orthoCanvas.height = size;
-    const octx = this.orthoCanvas.getContext('2d');
-    const img = octx.createImageData(size, size);
-    const data = img.data;
-
-    const isSar = state.activeSatelliteLayer === 'sar';
-    const isHyper = state.activeSatelliteLayer === 'hyperspectral';
-    const lx = 0.56;
-    const ly = 0.62;
-    const lz = 0.55;
-
-    for (let py = 0; py < size; py++) {
-      const n = 400 - (py / (size - 1)) * 800;
-      for (let px = 0; px < size; px++) {
-        const e = -400 + (px / (size - 1)) * 800;
-        const elev = getTerrainHeightEnu(e, n);
-        const dEd = (getTerrainHeightEnu(e + 4, n) - getTerrainHeightEnu(e - 4, n)) / 8;
-        const dNd = (getTerrainHeightEnu(e, n + 4) - getTerrainHeightEnu(e, n - 4)) / 8;
-        const nx = -dEd;
-        const ny = 1.0;
-        const nz = -dNd;
-        const nLen = Math.hypot(nx, ny, nz);
-        const shade = Math.max(0.45, Math.min(1.25, ((nx * lx + ny * ly + nz * lz) / nLen) * 1.15));
-
-        const depth = getFloodDepthAtEnu(e, n, state.floodStageOffsetM);
-        const idx = (py * size + px) * 4;
-        const micro = ((((px * 73856093) ^ (py * 19349663)) & 31) - 15) * 0.7;
-
-        let r, g, b;
-        if (isSar) {
-          if (depth > 0.05) {
-            r = 10;
-            g = 26;
-            b = 42;
-          } else {
-            const v = Math.max(38, Math.min(210, (82 + elev * 10) * shade + micro * 1.5));
-            r = v * 0.88;
-            g = v * 1.02;
-            b = v * 1.12;
-          }
-        } else if (isHyper) {
-          if (depth > 0.05) {
-            r = 16;
-            g = Math.max(48, 112 - depth * 18);
-            b = Math.min(245, 150 + depth * 35);
-          } else {
-            r = (72 + elev * 7) * shade;
-            g = Math.min(215, (124 + elev * 10) * shade);
-            b = 62 * shade;
-          }
-        } else {
-          if (depth > 0.05) {
-            const shallow = Math.max(0, 1 - depth / 1.4);
-            r = 32 + shallow * 34;
-            g = 76 + shallow * 22;
-            b = 102 - shallow * 10;
-          } else {
-            r = (50 + elev * 6) * shade + micro;
-            g = Math.min(164, (92 + elev * 8) * shade + micro);
-            b = (48 + elev * 4) * shade;
-          }
-        }
-
-        // Crisp shoreline foam edge
-        if (Math.abs(depth - 0.12) < 0.09) {
-          r = r * 0.4 + 120;
-          g = g * 0.4 + 160;
-          b = b * 0.4 + 180;
-        }
-
-        data[idx] = Math.max(0, Math.min(255, Math.round(r)));
-        data[idx + 1] = Math.max(0, Math.min(255, Math.round(g)));
-        data[idx + 2] = Math.max(0, Math.min(255, Math.round(b)));
-        data[idx + 3] = 255;
-      }
-    }
-    octx.putImageData(img, 0, 0);
-
-    // Draw GIS road traces onto ortho cache
-    const nodeMap = new Map(GIS_NODES.map((nd) => [nd.id, nd]));
-    octx.lineCap = 'round';
-    GIS_ROADS.forEach((rd) => {
-      const a = nodeMap.get(rd.from);
-      const b = nodeMap.get(rd.to);
-      if (!a || !b) return;
-      const ax = ((a.enu[0] + 400) / 800) * size;
-      const ay = ((400 - a.enu[1]) / 800) * size;
-      const bx = ((b.enu[0] + 400) / 800) * size;
-      const by = ((400 - b.enu[1]) / 800) * size;
-      octx.strokeStyle = rd.roadClass === 'bridge' ? 'rgba(203,213,225,0.85)' : 'rgba(71,85,105,0.78)';
-      octx.lineWidth = rd.roadClass === 'highway' ? 5 : 3.5;
-      octx.beginPath();
-      octx.moveTo(ax, ay);
-      octx.lineTo(bx, by);
-      octx.stroke();
+    renderSatelliteTerrainCanvas({
+      canvas: this.orthoCanvas,
+      size: 512,
+      activeSatelliteLayer: state.activeSatelliteLayer,
+      floodStageOffsetM: state.floodStageOffsetM,
+      cloudCoverActive: state.cloudCoverActive,
+      showFloodWater: true,
+      highlightContours: true,
+      includeRoads: true
     });
   }
 
@@ -169,11 +115,15 @@ export class UavVideoPlayer {
     const w = canvas.width;
     const h = canvas.height;
     const state = this.store.getState();
+    const sx = w / CAMERA_INTRINSICS.width;
+    const sy = h / CAMERA_INTRINSICS.height;
 
     ctx.clearRect(0, 0, w, h);
 
     if (this.uploadedImage) {
       ctx.drawImage(this.uploadedImage, 0, 0, w, h);
+      const customGeoMap = new Map(this.uploadedDetections.map((d) => [d.objectId, d]));
+      this._drawDetectionBoxes(this.uploadedDetections, sx, sy, state, customGeoMap);
       this._drawEdgeHudOverlay(w, h, frameData?.telemetry, state, true);
       return;
     }
@@ -210,14 +160,12 @@ export class UavVideoPlayer {
     ctx.drawImage(this.orthoCanvas, -orthoCx, -orthoCy);
     ctx.restore();
 
-    // Subtle animated water shimmer in optical/hyper mode
     const tSec = performance.now() * 0.001;
     if (!isSarMode) {
       ctx.fillStyle = `rgba(56, 189, 248, ${0.04 + 0.02 * Math.sin(tSec * 2.5)})`;
       ctx.fillRect(0, 0, w, h);
     }
 
-    // 2. Monsoon Cloud veil in Optical mode
     if (state.cloudCoverActive && !isSarMode) {
       const shift = Math.sin(tSec * 0.35) * 28;
       const grad = ctx.createLinearGradient(shift, 0, w + shift, h);
@@ -228,10 +176,7 @@ export class UavVideoPlayer {
       ctx.fillRect(0, 0, w, h);
     }
 
-    // 3. Project ground-truth buildings & vehicle silhouettes cleanly into camera perspective
-    const sx = w / CAMERA_INTRINSICS.width;
-    const sy = h / CAMERA_INTRINSICS.height;
-
+    // 2. Projected building & vehicle silhouettes
     GROUND_TRUTH_OBJECTS.forEach((obj) => {
       const p = projectEnuToPixel(
         obj.enu,
@@ -261,8 +206,13 @@ export class UavVideoPlayer {
       }
     });
 
-    // 4. Corner-Bracket Detection Bounding Boxes + Georeferenced World Coordinates
     const geoMap = new Map(state.detections.map((d) => [d.objectId, d]));
+    this._drawDetectionBoxes(detections, sx, sy, state, geoMap);
+    this._drawEdgeHudOverlay(w, h, telemetry, state, false);
+  }
+
+  _drawDetectionBoxes(detections, sx, sy, state, geoMap) {
+    const { ctx } = this;
     this.renderedBoxes = [];
 
     detections.forEach((det) => {
@@ -283,18 +233,13 @@ export class UavVideoPlayer {
       ctx.fillStyle = isSelected ? 'rgba(255,255,255,0.16)' : `${color}1c`;
       ctx.fillRect(cx1, cy1, cw, ch);
 
-      // Sleek corner brackets
       const br = Math.min(7, cw * 0.3, ch * 0.3);
       ctx.strokeStyle = strokeCol;
       ctx.lineWidth = isSelected ? 2.4 : 1.75;
       ctx.beginPath();
-      // Top-left
       ctx.moveTo(cx1, cy1 + br); ctx.lineTo(cx1, cy1); ctx.lineTo(cx1 + br, cy1);
-      // Top-right
       ctx.moveTo(cx1 + cw - br, cy1); ctx.lineTo(cx1 + cw, cy1); ctx.lineTo(cx1 + cw, cy1 + br);
-      // Bottom-right
       ctx.moveTo(cx1 + cw, cy1 + ch - br); ctx.lineTo(cx1 + cw, cy1 + ch); ctx.lineTo(cx1 + cw - br, cy1 + ch);
-      // Bottom-left
       ctx.moveTo(cx1 + br, cy1 + ch); ctx.lineTo(cx1, cy1 + ch); ctx.lineTo(cx1, cy1 + ch - br);
       ctx.stroke();
 
@@ -319,14 +264,10 @@ export class UavVideoPlayer {
         ctx.fillText(coordText, cx1 + 4, tagY + 20);
       }
     });
-
-    this._drawEdgeHudOverlay(w, h, telemetry, state, false);
   }
 
   _drawEdgeHudOverlay(w, h, telemetry, state, isCustomFrame) {
     const { ctx } = this;
-
-    // Artificial Horizon Roll/Pitch Reticle
     const rollRad = ((telemetry?.orientation?.rollDeg || 0) * Math.PI) / 180;
     ctx.save();
     ctx.translate(w / 2, h / 2);
@@ -341,13 +282,12 @@ export class UavVideoPlayer {
     ctx.stroke();
     ctx.restore();
 
-    // Top EO-IR Telemetry Bar
     ctx.fillStyle = 'rgba(2, 6, 23, 0.78)';
     ctx.fillRect(0, 0, w, 22);
     ctx.font = '600 9.5px ui-monospace, SFMono-Regular, Menlo, monospace';
     ctx.fillStyle = '#38bdf8';
     const modeTag = isCustomFrame
-      ? 'CUSTOM FRAME EDGE INFERENCE'
+      ? `CUSTOM FRAME CV (${this.uploadedDetections.length} DET)`
       : `ISRO UAV-04 · ${state.activeSatelliteLayer.toUpperCase()} · ONNX-TRT 11.4ms`;
     ctx.fillText(modeTag, 8, 14);
 

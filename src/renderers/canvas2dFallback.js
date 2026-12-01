@@ -5,10 +5,9 @@
  */
 import {
   BASE_FLOOD_LEVEL_ENU_M,
-  POPULATION_CLUSTERS,
-  getTerrainHeightEnu,
-  getFloodDepthAtEnu
+  POPULATION_CLUSTERS
 } from '../data/scenarioData.js';
+import { renderSatelliteTerrainCanvas } from './terrainTextureBuilder.js';
 
 export class Canvas2DFallbackRenderer {
   constructor(container, store, { onHoverEntity, onSelectEntity }) {
@@ -108,74 +107,19 @@ export class Canvas2DFallbackRenderer {
   }
 
   _ensureTerrainBitmap(state) {
-    const key = `${state.activeSatelliteLayer}_${state.floodStageOffsetM.toFixed(2)}_${state.layers.floodWater}`;
+    const key = `${state.activeSatelliteLayer}_${state.floodStageOffsetM.toFixed(2)}_${state.layers.floodWater}_${state.layers.floodContours}_${state.cloudCoverActive}`;
     if (this.terrainCacheKey === key) return;
     this.terrainCacheKey = key;
 
-    const size = 128;
-    this.terrainCacheCanvas.width = size;
-    this.terrainCacheCanvas.height = size;
-    const tctx = this.terrainCacheCanvas.getContext('2d');
-    const img = tctx.createImageData(size, size);
-    const data = img.data;
-
-    for (let py = 0; py < size; py++) {
-      const n = 400 - (py / (size - 1)) * 800;
-      for (let px = 0; px < size; px++) {
-        const e = -400 + (px / (size - 1)) * 800;
-        const elev = getTerrainHeightEnu(e, n);
-        const depth = state.layers.floodWater ? getFloodDepthAtEnu(e, n, state.floodStageOffsetM) : 0;
-        const idx = (py * size + px) * 4;
-
-        let r, g, b;
-        if (state.activeSatelliteLayer === 'sar') {
-          if (depth > 0.05) {
-            r = 10;
-            g = Math.max(25, Math.round(62 - depth * 12));
-            b = Math.max(45, Math.round(105 - depth * 10));
-          } else {
-            const v = Math.min(200, Math.max(38, Math.round(75 + elev * 9)));
-            r = v;
-            g = v + 8;
-            b = v + 14;
-          }
-        } else if (state.activeSatelliteLayer === 'hyperspectral') {
-          if (depth > 0.05) {
-            r = 14;
-            g = 90;
-            b = Math.min(245, Math.round(145 + depth * 32));
-          } else {
-            r = Math.round(64 + elev * 6);
-            g = Math.min(195, Math.round(105 + elev * 10));
-            b = 58;
-          }
-        } else {
-          if (depth > 0.05) {
-            r = 24;
-            g = Math.max(45, Math.round(100 - depth * 15));
-            b = Math.max(95, Math.round(165 - depth * 12));
-          } else {
-            r = Math.round(44 + elev * 6);
-            g = Math.min(140, Math.round(72 + elev * 8));
-            b = Math.round(52 + elev * 4);
-          }
-        }
-
-        // Contour highlight at water boundary
-        const boundary = Math.abs(depth - 0.15) < 0.14;
-        if (boundary && state.layers.floodContours && state.layers.floodWater) {
-          r = 56;
-          g = 189;
-          b = 248;
-        }
-
-        data[idx] = r;
-        data[idx + 1] = g;
-        data[idx + 2] = b;
-        data[idx + 3] = 255;
-      }
-    }
-    tctx.putImageData(img, 0, 0);
+    renderSatelliteTerrainCanvas({
+      canvas: this.terrainCacheCanvas,
+      size: 256,
+      activeSatelliteLayer: state.activeSatelliteLayer,
+      floodStageOffsetM: state.floodStageOffsetM,
+      cloudCoverActive: state.cloudCoverActive,
+      showFloodWater: state.layers.floodWater,
+      highlightContours: state.layers.floodContours
+    });
   }
 
   renderFrame(timeSec) {

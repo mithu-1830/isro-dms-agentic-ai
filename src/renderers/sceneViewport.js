@@ -12,7 +12,8 @@ import {
   enuToGeodetic,
   undistortPixel,
   buildCameraToEnuMatrix,
-  intersectRayWithTerrain
+  intersectRayWithTerrain,
+  mulMat3Vec
 } from '../core/georeferencing.js';
 import {
   MISSION_ORIGIN,
@@ -25,6 +26,7 @@ import {
   getFloodDepthAtEnu
 } from '../data/scenarioData.js';
 import { Canvas2DFallbackRenderer } from './canvas2dFallback.js';
+import { renderSatelliteTerrainCanvas } from './terrainTextureBuilder.js';
 
 function enuToThree(e, n, u = 0) {
   return [e, u, -n];
@@ -32,14 +34,6 @@ function enuToThree(e, n, u = 0) {
 
 function threeToEnu(x, y, z) {
   return [x, -z, y];
-}
-
-function mulMat3VecLocal(M, v) {
-  return [
-    M[0] * v[0] + M[1] * v[1] + M[2] * v[2],
-    M[3] * v[0] + M[4] * v[1] + M[5] * v[2],
-    M[6] * v[0] + M[7] * v[1] + M[8] * v[2]
-  ];
 }
 
 export class SceneViewportController {
@@ -288,98 +282,13 @@ export class SceneViewportController {
     const THREE = this.THREE;
     const state = this.store.getState();
     const size = state.viewportProfile === 'mobile' ? 256 : 512;
-    const canvas = document.createElement('canvas');
-    canvas.width = size;
-    canvas.height = size;
-    const ctx = canvas.getContext('2d');
-    const img = ctx.createImageData(size, size);
-    const data = img.data;
-
-    // Light vector for analytical DEM hillshade
-    const lx = 0.56;
-    const ly = 0.62;
-    const lz = 0.55;
-
-    for (let py = 0; py < size; py++) {
-      const n = 400 - (py / (size - 1)) * 800;
-      for (let px = 0; px < size; px++) {
-        const e = -400 + (px / (size - 1)) * 800;
-        const elev = getTerrainHeightEnu(e, n);
-        const dEd = (getTerrainHeightEnu(e + 4, n) - getTerrainHeightEnu(e - 4, n)) / 8;
-        const dNd = (getTerrainHeightEnu(e, n + 4) - getTerrainHeightEnu(e, n - 4)) / 8;
-        const nx = -dEd;
-        const ny = 1.0;
-        const nz = -dNd;
-        const nLen = Math.hypot(nx, ny, nz);
-        const shade = Math.max(0.45, Math.min(1.25, ((nx * lx + ny * ly + nz * lz) / nLen) * 1.18));
-
-        const depth = getFloodDepthAtEnu(e, n, state.floodStageOffsetM);
-        const idx = (py * size + px) * 4;
-
-        // Subtle agricultural parcel & urban texture pattern
-        const parcel =
-          Math.sin(e * 0.065) * Math.cos(n * 0.065) > 0.35 ? 1.08 : 0.94;
-        const microNoise = ((((px * 73856093) ^ (py * 19349663)) & 31) - 15) * 0.8;
-
-        let r, g, b;
-        if (state.activeSatelliteLayer === 'sar') {
-          const speckle = microNoise * 1.4;
-          if (depth > 0.05) {
-            r = 12;
-            g = 28;
-            b = 46;
-          } else {
-            const base = Math.max(38, Math.min(215, (86 + elev * 10) * shade + speckle));
-            r = base * 0.88;
-            g = base * 1.02;
-            b = base * 1.12;
-          }
-        } else if (state.activeSatelliteLayer === 'hyperspectral') {
-          if (depth > 0.05) {
-            r = 14;
-            g = Math.max(45, 115 - depth * 18);
-            b = Math.min(248, 155 + depth * 35);
-          } else {
-            r = (70 + elev * 7) * shade * parcel;
-            g = Math.min(220, (128 + elev * 10) * shade * parcel);
-            b = 62 * shade;
-          }
-        } else {
-          // Cartosat-3 High-Res Optical
-          if (depth > 0.05) {
-            // Silt-laden floodwater near shallow banks
-            const shallow = Math.max(0, 1 - depth / 1.4);
-            r = 34 + shallow * 36;
-            g = 78 + shallow * 22;
-            b = 104 - shallow * 12;
-          } else if (elev < 1.2) {
-            // Wet riverbank mud & riparian grass
-            r = (68 + elev * 8) * shade + microNoise;
-            g = (92 + elev * 9) * shade + microNoise;
-            b = (56 + elev * 4) * shade;
-          } else {
-            // Tropical foliage & higher ridge soil
-            r = (50 + elev * 5.5) * shade * parcel + microNoise;
-            g = Math.min(168, (94 + elev * 7.5) * shade * parcel + microNoise);
-            b = (48 + elev * 3.5) * shade;
-          }
-
-          if (state.cloudCoverActive) {
-            const cloud =
-              0.42 * (0.5 + 0.5 * Math.sin(e * 0.011 + 0.6) * Math.cos(n * 0.01));
-            r = r * (1 - cloud) + 228 * cloud;
-            g = g * (1 - cloud) + 235 * cloud;
-            b = b * (1 - cloud) + 244 * cloud;
-          }
-        }
-
-        data[idx] = Math.max(0, Math.min(255, Math.round(r)));
-        data[idx + 1] = Math.max(0, Math.min(255, Math.round(g)));
-        data[idx + 2] = Math.max(0, Math.min(255, Math.round(b)));
-        data[idx + 3] = 255;
-      }
-    }
-    ctx.putImageData(img, 0, 0);
+    const canvas = renderSatelliteTerrainCanvas({
+      size,
+      activeSatelliteLayer: state.activeSatelliteLayer,
+      floodStageOffsetM: state.floodStageOffsetM,
+      cloudCoverActive: state.cloudCoverActive,
+      showFloodWater: state.layers.floodWater
+    });
 
     if (this.terrainTex) this.terrainTex.dispose();
     const tex = new THREE.CanvasTexture(canvas);
@@ -642,7 +551,7 @@ export class SceneViewportController {
       const [xu, yu] = undistortPixel(u, v, CAMERA_INTRINSICS, CAMERA_DISTORTION);
       const len = Math.hypot(xu, yu, 1);
       const rayCam = [xu / len, yu / len, 1 / len];
-      const rayEnu = mulMat3VecLocal(R_enu_cam, rayCam);
+      const rayEnu = mulMat3Vec(R_enu_cam, rayCam);
       const hit = intersectRayWithTerrain(t.trueUavEnu, rayEnu, getTerrainHeightEnu);
       const p3 = enuToThree(hit[0], hit[1], Math.max(hit[2], floodZ) + 0.6);
       posAttr.setXYZ(idx, p3[0], p3[1], p3[2]);
