@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>ISRO DMSP Verification Suite</title>
+  <style>
+    body { background: #020617; color: #e2e8f0; font-family: ui-monospace, monospace; padding: 20px; }
+    .pass { color: #34d399; }
+    .fail { color: #fb7185; }
+    pre { background: #0f172a; padding: 12px; border-radius: 8px; border: 1px solid #334155; }
+  </style>
+</head>
+<body>
+  <h1>ISRO DMSP — Automated Accuracy &amp; Pipeline Verification</h1>
+  <div id="status">Running checks...</div>
+  <pre id="log"></pre>
+
+  <script type="module">
+    import {
+      geodeticToEnu,
+      enuToGeodetic,
+      applyDistortion,
+      undistortPixel
+    } from '../src/core/georeferencing.js';
+    import { MISSION_ORIGIN, CAMERA_INTRINSICS, CAMERA_DISTORTION, generateUavTimeline } from '../src/data/scenarioData.js';
+    import { executeMultiAgentCycle } from '../src/agents/agentOrchestrator.js';
+    import { buildGeoJson, buildCsv } from '../src/core/exporters.js';
+
+    const logEl = document.getElementById('log');
+    const statusEl = document.getElementById('status');
+    const results = [];
+
+    function assert(name, condition, detail) {
+      results.push({ name, passed: Boolean(condition), detail });
+    }
+
+    // 1. WGS84 <-> ENU round-trip test
+    const testEnu = [185.4, -142.7, 24.6];
+    const wgs = enuToGeodetic(...testEnu, MISSION_ORIGIN);
+    const back = geodeticToEnu(...wgs, MISSION_ORIGIN);
+    const rtErr = Math.hypot(back[0] - testEnu[0], back[1] - testEnu[1], back[2] - testEnu[2]);
+    assert('WGS84 <-> ENU Round-trip', rtErr < 1e-3, `round-trip error = ${rtErr.toExponential(3)} m`);
+
+    // 2. Brown-Conrady distortion / undistortion inversion test
+    const xn = 0.28, yn = -0.19;
+    const [xd, yd] = applyDistortion(xn, yn, CAMERA_DISTORTION);
+    const uPx = CAMERA_INTRINSICS.fx * xd + CAMERA_INTRINSICS.cx;
+    const vPx = CAMERA_INTRINSICS.fy * yd + CAMERA_INTRINSICS.cy;
+    const [xu, yu] = undistortPixel(uPx, vPx, CAMERA_INTRINSICS, CAMERA_DISTORTION);
+    const distErr = Math.hypot(xu - xn, yu - yn);
+    assert('Brown-Conrady Undistortion', distErr < 1e-6, `residual = ${distErr.toExponential(3)}`);
+
+    // 3. Multi-agent pipeline & <= 10m Mean Positional Error test
+    const frames = generateUavTimeline();
+    const calibrated = executeMultiAgentCycle(frames, {
+      floodStageOffsetM: 0.0,
+      cloudCoverActive: true,
+      activeSatelliteLayer: 'sar',
+      calibrationApplied: true
+    });
+    assert(
+      'Mean Positional Error <= 10.0 m (Calibrated)',
+      calibrated.georefMetrics.meanPositionalErrorM <= 10.0 && calibrated.georefMetrics.passedThreshold,
+      `mean=${calibrated.georefMetrics.meanPositionalErrorM}m, p95=${calibrated.georefMetrics.p95PositionalErrorM}m, max=${calibrated.georefMetrics.maxPositionalErrorM}m (uncal=${calibrated.georefMetrics.uncalibratedMeanErrorM}m)`
+    );
+
+    // 4. Multi-Agent Action Plan & Explainability
+    assert(
+      'Multi-Agent Explainable Action Plan',
+      calibrated.actionPlan.length >= 4 && calibrated.actionPlan[0].explanation.includes('Priority'),
+      `plans=${calibrated.actionPlan.length}, top=${calibrated.actionPlan[0]?.cluster} (${calibrated.actionPlan[0]?.priorityScore}/100)`
+    );
+
+    // 5. GeoJSON & CSV Export Schema
+    const gj = buildGeoJson(calibrated.detections, { missionId: 'TEST' });
+    const csv = buildCsv(calibrated.detections);
+    const firstProps = gj.features[0]?.properties || {};
+    const hasFields =
+      gj.type === 'FeatureCollection' &&
+      'object_class' in firstProps &&
+      'bounding_box' in firstProps &&
+      'world_coordinates' in firstProps &&
+      'timestamp' in firstProps &&
+      'positional_error_estimate' in firstProps &&
+      csv.split('\n').length === calibrated.detections.length + 1;
+    assert('GeoJSON & CSV Schema Compliance', hasFields, `features=${gj.features.length}, csvLines=${csv.split('\n').length}`);
+
+    const allPassed = results.every((r) => r.passed);
+    statusEl.innerHTML = allPassed
+      ? '<span class="pass">ALL CHECKS PASSED</span>'
+      : '<span class="fail">SOME CHECKS FAILED</span>';
+
+    logEl.textContent = results
+      .map((r) => `[${r.passed ? 'PASS' : 'FAIL'}] ${r.name} -> ${r.detail}`)
+      .join('\n') +
+      '\n\n--- Per-Object Georef Breakdown ---\n' +
+      calibrated.detections
+        .map((d) => `${d.objectId} (F${d.frameIndex}) bbox=${JSON.stringify(d.bbox)} truth=[${d.truthEnu.map(v=>v.toFixed(1)).join(',')}] est=[${d.enu.map(v=>v.toFixed(1)).join(',')}] err=${d.actualErrorM}m`)
+        .join('\n');
+
+    window.__VERIFY_RESULTS__ = { allPassed, results };
+  </script>
+</body>
+</html>
