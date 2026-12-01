@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>ISRO DMSP — Agentic AI Disaster Assessment &amp; Response System</title>
+  <link rel="stylesheet" href="./src/styles.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://esm.sh/three@0.170.0",
+        "three/addons/": "https://esm.sh/three@0.170.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body class="bg-slate-950 text-slate-100 antialiased">
+  <div id="app" class="app-shell">
+    <!-- Top Command Header -->
+    <header class="top-header">
+      <div class="brand-group">
+        <button id="mobile-drawer-btn" class="btn-icon mobile-only" aria-label="Toggle Controls Drawer">☰</button>
+        <div class="brand-badge">ISRO · DMSP</div>
+        <div>
+          <h1 class="brand-title">Agentic AI Disaster Assessment &amp; Response</h1>
+          <p class="brand-sub" id="mission-subtitle">Periyar Basin Flood Corridor · EOS-04 SAR + UAV-04</p>
+        </div>
+      </div>
+
+      <div class="header-telemetry">
+        <div id="accuracy-pill" class="status-pill pill-ok" title="Mean Georeferencing Positional Error vs 10m Target">
+          Mean Error: -- m ≤ 10m
+        </div>
+        <div id="perf-pill" class="status-pill pill-info" title="Viewport FPS & Dynamic Resolution Scaling">
+          -- FPS · 3D
+        </div>
+        <button id="btn-toggle-fallback" class="btn-secondary" title="Toggle WebGL 3D / 2D Canvas Fallback">
+          2D Fallback
+        </button>
+        <button id="btn-sync-cache" class="btn-secondary" title="Persist Mission State to IndexedDB">
+          Edge Cache
+        </button>
+        <button id="btn-export-geojson" class="btn-primary">GeoJSON</button>
+        <button id="btn-export-csv" class="btn-primary">CSV</button>
+      </div>
+    </header>
+
+    <!-- Main Dockable Workspace -->
+    <main class="workspace-grid">
+      <!-- Left Pane: Multimodal Sensors, Spatial Layers, Scenario & Agent Triggers -->
+      <aside id="left-drawer" class="pane left-pane">
+        <div class="pane-header mobile-only">
+          <span>Mission Controls &amp; Layers</span>
+          <button id="close-drawer-btn" class="btn-icon">✕</button>
+        </div>
+
+        <section class="panel-card">
+          <h2 class="section-title">1. Satellite &amp; Sensor Fusion</h2>
+          <div class="segmented-group" id="sat-layer-group">
+            <button data-sat="sar" class="seg-btn active">EOS-04 SAR</button>
+            <button data-sat="optical" class="seg-btn">Cartosat-3</button>
+            <button data-sat="hyperspectral" class="seg-btn">HySIS</button>
+          </div>
+          <label class="toggle-row">
+            <span>Monsoon Cloud Cover</span>
+            <input type="checkbox" id="chk-cloud-cover" checked />
+          </label>
+          <label class="toggle-row">
+            <span>GCP Bore-Sight Calibration</span>
+            <input type="checkbox" id="chk-calibration" checked />
+          </label>
+        </section>
+
+        <section class="panel-card">
+          <div class="row-between">
+            <h2 class="section-title">2. Flood Surge Scenario</h2>
+            <span id="flood-stage-val" class="mono-badge">+0.0 m</span>
+          </div>
+          <input id="slider-flood-stage" type="range" min="-1.0" max="3.0" step="0.25" value="0.0" class="range-input" />
+          <div class="scale-labels">
+            <span>-1.0m</span>
+            <span>Base (2.4m)</span>
+            <span>+3.0m</span>
+          </div>
+        </section>
+
+        <section class="panel-card">
+          <h2 class="section-title">3. Interactive Spatial Layers</h2>
+          <div class="layer-checklist" id="layer-toggles">
+            <label class="toggle-row"><span>Terrain DEM Mesh</span><input type="checkbox" data-layer="terrain" checked /></label>
+            <label class="toggle-row"><span>3D Floodwater Surface</span><input type="checkbox" data-layer="floodWater" checked /></label>
+            <label class="toggle-row"><span>Flood Depth Contours</span><input type="checkbox" data-layer="floodContours" checked /></label>
+            <label class="toggle-row"><span>UAV Path &amp; Frustum</span><input type="checkbox" data-layer="uavTrajectory" checked /></label>
+            <label class="toggle-row"><span>Georef Object Beacons</span><input type="checkbox" data-layer="detections3D" checked /></label>
+            <label class="toggle-row"><span>Population Heatmap</span><input type="checkbox" data-layer="populationHeatmap" /></label>
+            <label class="toggle-row"><span>GIS Roads &amp; Facilities</span><input type="checkbox" data-layer="roadsAndFacilities" checked /></label>
+            <label class="toggle-row"><span>Rescue Corridors</span><input type="checkbox" data-layer="rescueCorridors" checked /></label>
+          </div>
+        </section>
+
+        <section class="panel-card">
+          <div class="row-between">
+            <h2 class="section-title">4. Multi-Agent Decision Core</h2>
+            <button id="btn-run-agents" class="btn-accent">Re-Run</button>
+          </div>
+          <div class="agent-grid" id="agent-status-grid">
+            <div class="agent-chip" data-agent="perception"><span>Perception</span><em class="dot"></em></div>
+            <div class="agent-chip" data-agent="geospatial"><span>Geospatial</span><em class="dot"></em></div>
+            <div class="agent-chip" data-agent="damage"><span>Damage</span><em class="dot"></em></div>
+            <div class="agent-chip" data-agent="action"><span>Action/Plan</span><em class="dot"></em></div>
+          </div>
+          <div id="agent-mini-feed" class="agent-mini-feed"></div>
+        </section>
+      </aside>
+
+      <!-- Center Stage: 3D/2D Viewport + Annotated UAV Video Feed -->
+      <section class="center-stage">
+        <div class="viewport-wrapper">
+          <div id="viewport-container" class="viewport-canvas-host"></div>
+
+          <!-- Floating Hover Tooltip -->
+          <div id="viewport-tooltip" class="viewport-tooltip hidden"></div>
+
+          <!-- Top-Left KPI Overlay -->
+          <div class="viewport-hud-top">
+            <div class="kpi-chip">
+              <span class="kpi-label">Flood Area</span>
+              <span class="kpi-val" id="kpi-flood-area">-- km²</span>
+            </div>
+            <div class="kpi-chip">
+              <span class="kpi-label">Critical Targets</span>
+              <span class="kpi-val text-rose" id="kpi-critical">--</span>
+            </div>
+            <div class="kpi-chip">
+              <span class="kpi-label">Blocked Roads</span>
+              <span class="kpi-val text-amber" id="kpi-blocked-roads">--</span>
+            </div>
+            <div class="kpi-chip">
+              <span class="kpi-label">Affected Pop.</span>
+              <span class="kpi-val text-sky" id="kpi-pop">--</span>
+            </div>
+          </div>
+
+          <div class="viewport-nav-hint">
+            Desktop: Drag Rotate · Scroll Zoom · WASD Pan | Mobile: 1-Finger Rotate · Pinch Zoom
+          </div>
+        </div>
+
+        <!-- Synchronized Annotated UAV Video & Telemetry Panel -->
+        <div class="video-dock">
+          <div class="video-canvas-box">
+            <canvas id="uav-video-canvas" width="640" height="360"></canvas>
+          </div>
+          <div class="video-controls-col">
+            <div class="row-between">
+              <span class="section-title">Synchronized Annotated UAV Feed</span>
+              <label class="upload-btn">
+                Upload Frame
+                <input type="file" id="input-custom-frame" accept="image/*" hidden />
+              </label>
+            </div>
+            <div class="playback-bar">
+              <button id="btn-play-pause" class="btn-secondary">Pause</button>
+              <input id="slider-timeline" type="range" min="0" max="48" step="1" value="0" class="range-input" />
+              <span id="timeline-clock" class="mono-badge">00s / 48s</span>
+              <select id="select-speed" class="select-compact">
+                <option value="0.5">0.5x</option>
+                <option value="1" selected>1.0x</option>
+                <option value="2">2.0x</option>
+              </select>
+            </div>
+            <div id="telemetry-readout" class="telemetry-strip">
+              GNSS: -- | Attitude: -- | Gimbal: -- | Battery: --
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right Pane: Explainable Action Plans, Detections, Accuracy & Export -->
+      <aside class="pane right-pane">
+        <div class="tab-bar" id="right-tabs">
+          <button class="tab-btn active" data-tab="action">Action Plan</button>
+          <button class="tab-btn" data-tab="detections">Detections</button>
+          <button class="tab-btn" data-tab="accuracy">Accuracy &amp; GIS</button>
+          <button class="tab-btn" data-tab="export">Export</button>
+        </div>
+
+        <div id="tab-content-action" class="tab-panel active"></div>
+        <div id="tab-content-detections" class="tab-panel"></div>
+        <div id="tab-content-accuracy" class="tab-panel"></div>
+        <div id="tab-content-export" class="tab-panel"></div>
+      </aside>
+    </main>
+  </div>
+
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>
