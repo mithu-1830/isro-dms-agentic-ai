@@ -73,7 +73,15 @@ async function bootstrap() {
     onFocusEnu: (enu) => viewport.focusOnEnu(enu),
     onSetCameraPreset: (mode) => viewport.setCameraPreset(mode),
     onToggleFallback: (use2D) => viewport.toggleFallbackMode(use2D),
-    onCustomFrameUpload: (img) => videoPlayer.setUploadedFrame(img)
+    onCustomFrameUpload: (img) => videoPlayer.setUploadedFrame(img, useDisasterStore.getState().currentTelemetry),
+    onClearCustomFrame: () => videoPlayer.clearUploadedFrame(),
+    onSnapshotUav: () => {
+      const url = videoPlayer.exportSnapshotDataUrl();
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${useDisasterStore.getState().missionId}_uav_frame.png`;
+      a.click();
+    }
   });
   ui.renderAll();
 
