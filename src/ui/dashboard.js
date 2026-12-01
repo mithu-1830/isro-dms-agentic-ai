@@ -6,54 +6,78 @@
 import { buildCsv, buildGeoJson, triggerFileDownload } from '../core/exporters.js';
 
 export class DashboardUI {
-  constructor(store, { onRerunAgents, onFocusEnu, onSetCameraPreset, onToggleFallback, onCustomFrameUpload }) {
+  constructor(store, { onRerunAgents, onFocusEnu, onSetCameraPreset, onToggleFallback, onCustomFrameUpload, onClearCustomFrame, onSnapshotUav }) {
     this.store = store;
     this.onRerunAgents = onRerunAgents;
     this.onFocusEnu = onFocusEnu;
     this.onSetCameraPreset = onSetCameraPreset;
     this.onToggleFallback = onToggleFallback;
     this.onCustomFrameUpload = onCustomFrameUpload;
+    this.onClearCustomFrame = onClearCustomFrame;
+    this.onSnapshotUav = onSnapshotUav;
 
     this.activeTab = 'action';
     this._bindStaticControls();
     this._subscribeToStore();
   }
 
-  _bindStaticControls() {
-    // Mobile drawer
-    const drawer = document.getElementById('left-drawer');
-    document.getElementById('mobile-drawer-btn')?.addEventListener('click', () => {
-      drawer?.classList.toggle('open');
+  _announce(msg) {
+    const el = document.getElementById('sr-announcer');
+    if (el) el.textContent = msg;
+  }
+
+  _setGroupPressed(groupSelector, activeBtn) {
+    document.querySelectorAll(`${groupSelector} button`).forEach((b) => {
+      const isAct = b === activeBtn;
+      b.classList.toggle('active', isAct);
+      b.setAttribute('aria-pressed', String(isAct));
     });
-    document.getElementById('close-drawer-btn')?.addEventListener('click', () => {
-      drawer?.classList.remove('open');
+  }
+
+  _bindStaticControls() {
+    // Mobile drawer + Escape key accessibility
+    const drawer = document.getElementById('left-drawer');
+    const drawerBtn = document.getElementById('mobile-drawer-btn');
+    const setDrawerOpen = (open) => {
+      drawer?.classList.toggle('open', open);
+      drawerBtn?.setAttribute('aria-expanded', String(open));
+      if (!open) drawerBtn?.focus();
+    };
+    drawerBtn?.addEventListener('click', () => {
+      setDrawerOpen(!drawer?.classList.contains('open'));
+    });
+    document.getElementById('close-drawer-btn')?.addEventListener('click', () => setDrawerOpen(false));
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && drawer?.classList.contains('open')) {
+        setDrawerOpen(false);
+      }
     });
 
     // Satellite fusion switcher
     document.querySelectorAll('#sat-layer-group .seg-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
-        document.querySelectorAll('#sat-layer-group .seg-btn').forEach((b) => b.classList.remove('active'));
-        btn.classList.add('active');
+        this._setGroupPressed('#sat-layer-group', btn);
         this.store.getState().setSatelliteLayer(btn.dataset.sat);
         this.onRerunAgents();
+        this._announce(`Switched satellite overlay to ${btn.textContent.trim()}`);
       });
     });
 
     // Lighting mode switcher
     document.querySelectorAll('#lighting-mode-group .seg-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
-        document.querySelectorAll('#lighting-mode-group .seg-btn').forEach((b) => b.classList.remove('active'));
-        btn.classList.add('active');
+        this._setGroupPressed('#lighting-mode-group', btn);
         this.store.getState().setLightingMode(btn.dataset.light);
+        this._announce(`Switched lighting mode to ${btn.textContent.trim()}`);
       });
     });
 
     // Camera mode preset buttons
     document.querySelectorAll('#camera-mode-group .cam-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
-        document.querySelectorAll('#camera-mode-group .cam-btn').forEach((b) => b.classList.remove('active'));
-        btn.classList.add('active');
+        this._setGroupPressed('#camera-mode-group', btn);
         this.onSetCameraPreset?.(btn.dataset.cam);
+        this._announce(`Camera view set to ${btn.textContent.trim()}`);
       });
     });
 
@@ -107,17 +131,42 @@ export class DashboardUI {
       this.store.getState().setPlaybackSpeed(parseFloat(e.target.value));
     });
 
-    // Custom image upload for edge inference preview
-    document.getElementById('input-custom-frame')?.addEventListener('change', (e) => {
+    // Custom image upload for edge inference preview + keyboard activation + snapshot export
+    const customInput = document.getElementById('input-custom-frame');
+    const clearBtn = document.getElementById('btn-clear-frame');
+    document.querySelector('.upload-btn')?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        customInput?.click();
+      }
+    });
+
+    customInput?.addEventListener('change', (e) => {
       const file = e.target.files?.[0];
       if (!file) return;
       const reader = new FileReader();
       reader.onload = () => {
         const img = new Image();
-        img.onload = () => this.onCustomFrameUpload?.(img);
+        img.onload = () => {
+          const detCount = this.onCustomFrameUpload?.(img) ?? 0;
+          clearBtn?.classList.remove('hidden');
+          this._announce(`Ran client-side CV detection on uploaded frame: ${detCount} objects found`);
+        };
         img.src = reader.result;
       };
       reader.readAsDataURL(file);
+    });
+
+    clearBtn?.addEventListener('click', () => {
+      this.onClearCustomFrame?.();
+      clearBtn.classList.add('hidden');
+      if (customInput) customInput.value = '';
+      this._announce('Returned to live UAV stream');
+    });
+
+    document.getElementById('btn-snapshot-uav')?.addEventListener('click', () => {
+      this.onSnapshotUav?.();
+      this._announce('Downloaded annotated UAV frame snapshot');
     });
 
     // 2D Fallback toggle
@@ -150,15 +199,38 @@ export class DashboardUI {
       triggerFileDownload(`${s.missionId}_detections.csv`, csv, 'text/csv');
     });
 
-    // Right-pane tabs
-    document.querySelectorAll('#right-tabs .tab-btn').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        this.activeTab = btn.dataset.tab;
-        document.querySelectorAll('#right-tabs .tab-btn').forEach((b) => b.classList.remove('active'));
-        document.querySelectorAll('.tab-panel').forEach((p) => p.classList.remove('active'));
-        btn.classList.add('active');
-        document.getElementById(`tab-content-${this.activeTab}`)?.classList.add('active');
-        this.renderRightPanels();
+    // Right-pane tabs with full ARIA tablist + ArrowLeft/ArrowRight keyboard nav
+    const tabBtns = Array.from(document.querySelectorAll('#right-tabs .tab-btn'));
+    const activateTab = (btn, moveFocus = false) => {
+      this.activeTab = btn.dataset.tab;
+      tabBtns.forEach((b) => {
+        const isAct = b === btn;
+        b.classList.toggle('active', isAct);
+        b.setAttribute('aria-selected', String(isAct));
+        b.setAttribute('tabindex', isAct ? '0' : '-1');
+      });
+      document.querySelectorAll('.tab-panel').forEach((p) => p.classList.remove('active'));
+      document.getElementById(`tab-content-${this.activeTab}`)?.classList.add('active');
+      if (moveFocus) btn.focus();
+      this.renderRightPanels();
+    };
+
+    tabBtns.forEach((btn, idx) => {
+      btn.addEventListener('click', () => activateTab(btn, false));
+      btn.addEventListener('keydown', (e) => {
+        if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          activateTab(tabBtns[(idx + 1) % tabBtns.length], true);
+        } else if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          activateTab(tabBtns[(idx - 1 + tabBtns.length) % tabBtns.length], true);
+        } else if (e.key === 'Home') {
+          e.preventDefault();
+          activateTab(tabBtns[0], true);
+        } else if (e.key === 'End') {
+          e.preventDefault();
+          activateTab(tabBtns[tabBtns.length - 1], true);
+        }
       });
     });
   }
@@ -282,14 +354,14 @@ export class DashboardUI {
       });
     }
 
-    // 2. Detections Tab
+    // 2. Detections Tab (keyboard accessible)
     const detEl = document.getElementById('tab-content-detections');
     if (detEl) {
       detEl.innerHTML = s.detections
         .map((det) => {
           const sel = s.selectedEntityId === det.objectId ? 'selected' : '';
           return `
-            <div class="det-card ${sel}" data-det-id="${det.objectId}" style="cursor:pointer;">
+            <div class="det-card ${sel}" data-det-id="${det.objectId}" role="button" tabindex="0" aria-pressed="${Boolean(sel)}" style="cursor:pointer;">
               <div class="row-between">
                 <strong>${det.label}</strong>
                 <span class="mono-badge">${det.objectClass.toUpperCase()} · ${(det.confidence * 100).toFixed(0)}%</span>
@@ -297,7 +369,7 @@ export class DashboardUI {
               <div class="mono-badge" style="color:#cbd5e1;">
                 ${det.worldCoordinates[0].toFixed(5)}°N, ${det.worldCoordinates[1].toFixed(5)}°E, ${det.worldCoordinates[2]}m
               </div>
-              <div class="row-between" style="font-size:11px;color:#94a3b8;">
+              <div class="row-between" style="font-size:11px;color:#a8b9cf;">
                 <span>${det.damageGrade} (Depth ${det.waterDepthM}m)</span>
                 <span>Est Err: ±${det.positionalErrorEstimateM}m (Act: ${det.actualErrorM}m)</span>
               </div>
@@ -306,20 +378,34 @@ export class DashboardUI {
         })
         .join('');
 
+      const selectCard = (card) => {
+        const id = card.dataset.detId;
+        this.store.getState().setSelectedEntity(id);
+        const det = s.detections.find((d) => d.objectId === id);
+        if (det) this.onFocusEnu?.(det.enu);
+      };
+
       detEl.querySelectorAll('.det-card').forEach((card) => {
-        card.addEventListener('click', () => {
-          const id = card.dataset.detId;
-          this.store.getState().setSelectedEntity(id);
-          const det = s.detections.find((d) => d.objectId === id);
-          if (det) this.onFocusEnu?.(det.enu);
+        card.addEventListener('click', () => selectCard(card));
+        card.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            selectCard(card);
+          }
         });
       });
     }
 
-    // 3. Accuracy & GIS Tab
+    // 3. Accuracy & GIS Tab (with Per-Class Audit & ISRO DMSP Alignment)
     const accEl = document.getElementById('tab-content-accuracy');
     if (accEl && s.georefMetrics) {
       const gm = s.georefMetrics;
+      const clsRows = ['person', 'vehicle', 'building']
+        .map((cls) => {
+          const stats = gm.perClassAccuracy?.[cls] || { count: 0, meanErrorM: 0, maxErrorM: 0 };
+          return `<div class="row-between" style="font-size:11px;"><span>${cls.toUpperCase()} (${stats.count})</span><span class="mono-badge">Mean ${stats.meanErrorM}m · Max ${stats.maxErrorM}m</span></div>`;
+        })
+        .join('');
       accEl.innerHTML = `
         <div class="panel-card">
           <div class="section-title">Georeferencing Accuracy Audit (Target ≤ 10m)</div>
@@ -327,7 +413,19 @@ export class DashboardUI {
             <div><strong>Calibrated Mean Error:</strong> <span class="mono-badge">${gm.meanPositionalErrorM} m</span></div>
             <div><strong>Uncalibrated Baseline:</strong> <span class="mono-badge">${gm.uncalibratedMeanErrorM} m</span></div>
             <div><strong>P95 Error / Max Error:</strong> <span class="mono-badge">${gm.p95PositionalErrorM} m / ${gm.maxPositionalErrorM} m</span></div>
-            <div><strong>Pre → Post Flood Area:</strong> <span class="mono-badge">${gm.preFloodAreaKm2} → ${gm.postFloodAreaKm2} km²</span></div>
+            <div><strong>Pre → Post Flood Area:</strong> <span class="mono-badge">${gm.preFloodAreaKm2} → ${gm.postFloodAreaKm2} km² (+${gm.inundatedExpansionKm2} km²)</span></div>
+          </div>
+          <div style="border-top:1px solid rgba(148,163,184,0.18);padding-top:6px;display:flex;flex-direction:column;gap:3px;">
+            <div style="font-size:10.5px;color:#cbd5e1;font-weight:700;">Per-Class Error Breakdown</div>
+            ${clsRows}
+          </div>
+        </div>
+        <div class="panel-card">
+          <div class="section-title">ISRO DMSP &amp; Edge Pipeline Specs</div>
+          <div class="explain-text">
+            <div><strong>EO Sensors:</strong> Cartosat-3 (0.28m) · EOS-04 C-SAR · HySIS (55 bands)</div>
+            <div><strong>GIS Layer:</strong> Bhuvan / NDEM Corridor Graph (${s.roads.length} edges, ${s.facilities.length} facilities)</div>
+            <div><strong>Edge Runtime:</strong> ONNX Runtime / TensorRT FP16 (11.4 ms/frame)</div>
           </div>
         </div>
         <div class="panel-card">
