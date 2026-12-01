@@ -338,6 +338,44 @@ button, .upload-btn {
   pointer-events: none;
 }
 
+.viewport-camera-bar {
+  position: absolute;
+  bottom: 34px;
+  left: 10px;
+  display: flex;
+  gap: 5px;
+  z-index: 12;
+}
+
+.cam-btn {
+  background: rgba(2, 6, 23, 0.82);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  font-size: 10.5px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  backdrop-filter: blur(6px);
+}
+.cam-btn.active {
+  background: rgba(56, 189, 248, 0.25);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.viewport-probe-badge {
+  position: absolute;
+  bottom: 8px;
+  left: 10px;
+  background: rgba(2, 6, 23, 0.8);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 3px 8px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10px;
+  color: #7dd3fc;
+  pointer-events: none;
+}
+
 .viewport-tooltip {
   position: fixed;
   z-index: 50;

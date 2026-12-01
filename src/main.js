@@ -42,6 +42,7 @@ async function bootstrap() {
 
   // Initialize 3D / 2D Responsive Viewport
   const viewportHost = document.getElementById('viewport-container');
+  const probeBadge = document.getElementById('cursor-probe-badge');
   const viewport = new SceneViewportController(viewportHost, useDisasterStore, {
     onHoverEntity: (hit, clientX, clientY) => {
       if (!tooltipEl) return;
@@ -54,6 +55,11 @@ async function bootstrap() {
       tooltipEl.style.top = `${clientY + 14}px`;
       tooltipEl.classList.remove('hidden');
     },
+    onTerrainProbe: (probe) => {
+      if (!probeBadge) return;
+      probeBadge.textContent =
+        `${probe.lat.toFixed(5)}°N ${probe.lon.toFixed(5)}°E | Elev ${probe.elevM.toFixed(1)}m | Flood ${probe.floodDepthM.toFixed(2)}m`;
+    },
     onSelectEntity: (id) => {
       useDisasterStore.getState().setSelectedEntity(id);
     }
@@ -65,6 +71,7 @@ async function bootstrap() {
   const ui = new DashboardUI(useDisasterStore, {
     onRerunAgents: runAgents,
     onFocusEnu: (enu) => viewport.focusOnEnu(enu),
+    onSetCameraPreset: (mode) => viewport.setCameraPreset(mode),
     onToggleFallback: (use2D) => viewport.toggleFallbackMode(use2D),
     onCustomFrameUpload: (img) => videoPlayer.setUploadedFrame(img)
   });
