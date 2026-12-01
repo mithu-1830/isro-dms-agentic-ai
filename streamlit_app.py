@@ -55,9 +55,20 @@ IMPORT_PATTERN = re.compile(
 )
 
 
+def get_bundle_cache_key() -> str:
+    """Computes a fingerprint of index.html, styles.css, and all ES modules."""
+    watched = [ROOT_DIR / "index.html", ROOT_DIR / "src/styles.css", *(ROOT_DIR / p for p in MODULE_ORDER)]
+    parts = []
+    for path in watched:
+        stat = path.stat()
+        parts.append(f"{path.name}:{stat.st_mtime_ns}:{stat.st_size}")
+    return "|".join(parts)
+
+
 @st.cache_data(show_spinner=False)
-def build_self_contained_dashboard_html() -> str:
+def build_self_contained_dashboard_html(cache_key: str) -> str:
     """Bundles index.html, styles.css, and ES modules into a single Streamlit-safe HTML document."""
+    _ = cache_key
     module_data_uris: dict[str, str] = {}
 
     for rel_path in MODULE_ORDER:
@@ -150,7 +161,7 @@ tab_dashboard, tab_python_api = st.tabs(
 )
 
 with tab_dashboard:
-    dashboard_html = build_self_contained_dashboard_html()
+    dashboard_html = build_self_contained_dashboard_html(get_bundle_cache_key())
     components.html(dashboard_html, height=860, scrolling=True)
 
 with tab_python_api:
