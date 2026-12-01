@@ -52,6 +52,8 @@ export const useDisasterStore = createStore((set, get) => ({
   cloudCoverActive: true, // When true, SAR penetration mode is critical
   activeSatelliteLayer: 'sar', // 'optical' | 'sar' | 'hyperspectral'
   calibrationApplied: true, // Bore-sight GCP least-squares refinement
+  cameraMode: 'orbit', // 'orbit' | 'follow_uav' | 'top_down'
+  lightingMode: 'monsoon', // 'monsoon' | 'daylight' | 'night_sar'
 
   // Interactive Spatial Layer Visibility
   layers: {
@@ -131,6 +133,8 @@ export const useDisasterStore = createStore((set, get) => ({
   setCloudCover: (active) => set({ cloudCoverActive: active }),
   setFloodStageOffset: (offsetM) => set({ floodStageOffsetM: offsetM }),
   setCalibrationApplied: (applied) => set({ calibrationApplied: applied }),
+  setCameraMode: (cameraMode) => set({ cameraMode }),
+  setLightingMode: (lightingMode) => set({ lightingMode }),
   setPlaying: (playing) => set({ isPlaying: playing }),
   setPlaybackSpeed: (speed) => set({ playbackSpeed: speed }),
   setMissionTime: (timeSec, frameIndex, telemetry) =>
