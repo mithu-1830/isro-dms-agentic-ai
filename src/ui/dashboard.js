@@ -6,10 +6,11 @@
 import { buildCsv, buildGeoJson, triggerFileDownload } from '../core/exporters.js';
 
 export class DashboardUI {
-  constructor(store, { onRerunAgents, onFocusEnu, onToggleFallback, onCustomFrameUpload }) {
+  constructor(store, { onRerunAgents, onFocusEnu, onSetCameraPreset, onToggleFallback, onCustomFrameUpload }) {
     this.store = store;
     this.onRerunAgents = onRerunAgents;
     this.onFocusEnu = onFocusEnu;
+    this.onSetCameraPreset = onSetCameraPreset;
     this.onToggleFallback = onToggleFallback;
     this.onCustomFrameUpload = onCustomFrameUpload;
 
@@ -35,6 +36,24 @@ export class DashboardUI {
         btn.classList.add('active');
         this.store.getState().setSatelliteLayer(btn.dataset.sat);
         this.onRerunAgents();
+      });
+    });
+
+    // Lighting mode switcher
+    document.querySelectorAll('#lighting-mode-group .seg-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('#lighting-mode-group .seg-btn').forEach((b) => b.classList.remove('active'));
+        btn.classList.add('active');
+        this.store.getState().setLightingMode(btn.dataset.light);
+      });
+    });
+
+    // Camera mode preset buttons
+    document.querySelectorAll('#camera-mode-group .cam-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('#camera-mode-group .cam-btn').forEach((b) => b.classList.remove('active'));
+        btn.classList.add('active');
+        this.onSetCameraPreset?.(btn.dataset.cam);
       });
     });
 
