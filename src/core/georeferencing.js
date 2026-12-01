@@ -131,7 +131,7 @@ function mulMat3(A, B) {
   return out;
 }
 
-function mulMat3Vec(M, v) {
+export function mulMat3Vec(M, v) {
   return [
     M[0] * v[0] + M[1] * v[1] + M[2] * v[2],
     M[3] * v[0] + M[4] * v[1] + M[5] * v[2],
