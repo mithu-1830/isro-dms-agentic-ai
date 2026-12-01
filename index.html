@@ -69,6 +69,12 @@
             <span>GCP Bore-Sight Calibration</span>
             <input type="checkbox" id="chk-calibration" checked />
           </label>
+          <div style="font-size:10.5px;color:#94a3b8;margin-top:2px;">Atmosphere &amp; Lighting</div>
+          <div class="segmented-group" id="lighting-mode-group">
+            <button data-light="monsoon" class="seg-btn active">Monsoon</button>
+            <button data-light="daylight" class="seg-btn">Daylight</button>
+            <button data-light="night_sar" class="seg-btn">Night SAR</button>
+          </div>
         </section>
 
         <section class="panel-card">
@@ -139,6 +145,16 @@
               <span class="kpi-label">Affected Pop.</span>
               <span class="kpi-val text-sky" id="kpi-pop">--</span>
             </div>
+          </div>
+
+          <div class="viewport-camera-bar" id="camera-mode-group">
+            <button data-cam="orbit" class="cam-btn active">Free Orbit</button>
+            <button data-cam="follow_uav" class="cam-btn">Follow UAV</button>
+            <button data-cam="top_down" class="cam-btn">Top-Down</button>
+          </div>
+
+          <div id="cursor-probe-badge" class="viewport-probe-badge">
+            Cursor: Hover terrain for WGS84 &amp; flood depth
           </div>
 
           <div class="viewport-nav-hint">
