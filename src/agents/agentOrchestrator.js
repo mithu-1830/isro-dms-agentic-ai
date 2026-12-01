@@ -173,6 +173,21 @@ export function runGeospatialAgent({
     (uncalibratedErrorsM.reduce((a, b) => a + b, 0) / Math.max(1, uncalibratedErrorsM.length)).toFixed(2)
   );
 
+  // Per-class error breakdown against <= 10.0m target
+  const perClassAccuracy = {};
+  for (const cls of ['person', 'vehicle', 'building']) {
+    const clsItems = georeferenced.filter((d) => d.objectClass === cls);
+    const clsMean = clsItems.length
+      ? clsItems.reduce((acc, d) => acc + d.actualErrorM, 0) / clsItems.length
+      : 0;
+    const clsMax = clsItems.length ? Math.max(...clsItems.map((d) => d.actualErrorM)) : 0;
+    perClassAccuracy[cls] = {
+      count: clsItems.length,
+      meanErrorM: Number(clsMean.toFixed(2)),
+      maxErrorM: Number(clsMax.toFixed(2))
+    };
+  }
+
   // Multi-temporal pre vs post flood area estimation over 720m x 720m study corridor
   let preFloodCells = 0;
   let postFloodCells = 0;
@@ -213,6 +228,7 @@ export function runGeospatialAgent({
     targetThresholdM: 10.0,
     passedThreshold: meanPositionalErrorM <= 10.0,
     uncalibratedMeanErrorM,
+    perClassAccuracy,
     boresightBias,
     preFloodAreaKm2,
     postFloodAreaKm2,
