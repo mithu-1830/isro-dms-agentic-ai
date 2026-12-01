@@ -2,16 +2,16 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <title>ISRO DMSP Verification Suite</title>
+  <title>ISRO DMSP Verification &amp; Test Suite</title>
   <style>
     body { background: #020617; color: #e2e8f0; font-family: ui-monospace, monospace; padding: 20px; }
-    .pass { color: #34d399; }
-    .fail { color: #fb7185; }
-    pre { background: #0f172a; padding: 12px; border-radius: 8px; border: 1px solid #334155; }
+    .pass { color: #34d399; font-weight: 700; }
+    .fail { color: #fb7185; font-weight: 700; }
+    pre { background: #0f172a; padding: 12px; border-radius: 8px; border: 1px solid #334155; white-space: pre-wrap; }
   </style>
 </head>
 <body>
-  <h1>ISRO DMSP — Automated Accuracy &amp; Pipeline Verification</h1>
+  <h1>ISRO DMSP — Comprehensive Automated Test Suite</h1>
   <div id="status">Running checks...</div>
   <pre id="log"></pre>
 
@@ -20,11 +20,15 @@
       geodeticToEnu,
       enuToGeodetic,
       applyDistortion,
-      undistortPixel
+      undistortPixel,
+      projectEnuToPixel
     } from '../src/core/georeferencing.js';
+    import { detectObjectsInImage } from '../src/core/edgeDetector.js';
+    import { renderSatelliteTerrainCanvas } from '../src/renderers/terrainTextureBuilder.js';
     import { MISSION_ORIGIN, CAMERA_INTRINSICS, CAMERA_DISTORTION, generateUavTimeline } from '../src/data/scenarioData.js';
     import { executeMultiAgentCycle } from '../src/agents/agentOrchestrator.js';
     import { buildGeoJson, buildCsv } from '../src/core/exporters.js';
+    import { cachePut, cacheGet, STORES } from '../src/store/offlineCache.js';
 
     const logEl = document.getElementById('log');
     const statusEl = document.getElementById('status');
@@ -34,23 +38,34 @@
       results.push({ name, passed: Boolean(condition), detail });
     }
 
-    // 1. WGS84 <-> ENU round-trip test
+    // 1. WGS84 <-> ENU round-trip
     const testEnu = [185.4, -142.7, 24.6];
     const wgs = enuToGeodetic(...testEnu, MISSION_ORIGIN);
     const back = geodeticToEnu(...wgs, MISSION_ORIGIN);
     const rtErr = Math.hypot(back[0] - testEnu[0], back[1] - testEnu[1], back[2] - testEnu[2]);
-    assert('WGS84 <-> ENU Round-trip', rtErr < 1e-3, `round-trip error = ${rtErr.toExponential(3)} m`);
+    assert('1. WGS84 <-> ENU Round-trip', rtErr < 1e-3, `round-trip error = ${rtErr.toExponential(3)} m`);
 
-    // 2. Brown-Conrady distortion / undistortion inversion test
+    // 2. Brown-Conrady distortion / undistortion inversion
     const xn = 0.28, yn = -0.19;
     const [xd, yd] = applyDistortion(xn, yn, CAMERA_DISTORTION);
     const uPx = CAMERA_INTRINSICS.fx * xd + CAMERA_INTRINSICS.cx;
     const vPx = CAMERA_INTRINSICS.fy * yd + CAMERA_INTRINSICS.cy;
     const [xu, yu] = undistortPixel(uPx, vPx, CAMERA_INTRINSICS, CAMERA_DISTORTION);
     const distErr = Math.hypot(xu - xn, yu - yn);
-    assert('Brown-Conrady Undistortion', distErr < 1e-6, `residual = ${distErr.toExponential(3)}`);
+    assert('2. Brown-Conrady Undistortion', distErr < 1e-6, `residual = ${distErr.toExponential(3)}`);
 
-    // 3. Multi-agent pipeline & <= 10m Mean Positional Error test
+    // 3. FoV Guard prevents off-axis r^6 wrap-around
+    const behind = projectEnuToPixel(
+      [-285, 205, 12],
+      [0, 0, 120],
+      { rollDeg: 0, pitchDeg: 0, yawDeg: 45 },
+      { pitchDeg: -50, yawDeg: 0 },
+      CAMERA_INTRINSICS,
+      CAMERA_DISTORTION
+    );
+    assert('3. Camera FoV Guard (No r^6 Wrap-around)', behind === null, `off-axis projection = ${behind}`);
+
+    // 4. Calibrated Georeferencing Error <= 10.0m vs Uncalibrated
     const frames = generateUavTimeline();
     const calibrated = executeMultiAgentCycle(frames, {
       floodStageOffsetM: 0.0,
@@ -59,23 +74,88 @@
       calibrationApplied: true
     });
     assert(
-      'Mean Positional Error <= 10.0 m (Calibrated)',
-      calibrated.georefMetrics.meanPositionalErrorM <= 10.0 && calibrated.georefMetrics.passedThreshold,
+      '4. Calibrated Mean Error <= 10.0 m',
+      calibrated.georefMetrics.meanPositionalErrorM <= 10.0 &&
+        calibrated.georefMetrics.maxPositionalErrorM <= 10.0 &&
+        calibrated.georefMetrics.passedThreshold,
       `mean=${calibrated.georefMetrics.meanPositionalErrorM}m, p95=${calibrated.georefMetrics.p95PositionalErrorM}m, max=${calibrated.georefMetrics.maxPositionalErrorM}m (uncal=${calibrated.georefMetrics.uncalibratedMeanErrorM}m)`
     );
 
-    // 4. Multi-Agent Action Plan & Explainability
+    // 5. Per-Class Error Breakdown (person, vehicle, building <= 10.0m)
+    const pca = calibrated.georefMetrics.perClassAccuracy;
+    const perClassOk = ['person', 'vehicle', 'building'].every(
+      (c) => pca[c] && pca[c].count > 0 && pca[c].meanErrorM <= 10.0
+    );
     assert(
-      'Multi-Agent Explainable Action Plan',
-      calibrated.actionPlan.length >= 4 && calibrated.actionPlan[0].explanation.includes('Priority'),
-      `plans=${calibrated.actionPlan.length}, top=${calibrated.actionPlan[0]?.cluster} (${calibrated.actionPlan[0]?.priorityScore}/100)`
+      '5. Per-Class Georef Accuracy <= 10.0m',
+      perClassOk,
+      `person=${pca.person.meanErrorM}m, vehicle=${pca.vehicle.meanErrorM}m, building=${pca.building.meanErrorM}m`
     );
 
-    // 5. GeoJSON & CSV Export Schema
+    // 6. Multi-Temporal Flood Surge Monotonicity (-1.0m vs +2.5m)
+    const lowSurge = executeMultiAgentCycle(frames, {
+      floodStageOffsetM: -1.0,
+      cloudCoverActive: false,
+      activeSatelliteLayer: 'optical',
+      calibrationApplied: true
+    });
+    const highSurge = executeMultiAgentCycle(frames, {
+      floodStageOffsetM: 2.5,
+      cloudCoverActive: true,
+      activeSatelliteLayer: 'sar',
+      calibrationApplied: true
+    });
+    const monotonic =
+      highSurge.georefMetrics.postFloodAreaKm2 > lowSurge.georefMetrics.postFloodAreaKm2 &&
+      highSurge.damageSummary.blockedRoads + highSurge.damageSummary.restrictedRoads >=
+        lowSurge.damageSummary.blockedRoads + lowSurge.damageSummary.restrictedRoads;
+    assert(
+      '6. Flood Surge Scenario Monotonicity',
+      monotonic,
+      `-1m=${lowSurge.georefMetrics.postFloodAreaKm2}km² -> +2.5m=${highSurge.georefMetrics.postFloodAreaKm2}km²`
+    );
+
+    // 7. Multi-Agent Action Plan Sorting & Explainability
+    const plans = calibrated.actionPlan;
+    const sortedOk = plans.every((p, i) => i === 0 || plans[i - 1].priorityScore >= p.priorityScore);
+    const explainOk = plans.length >= 4 && plans.every((p) => p.explanation.includes('Priority') && p.waypointsEnu.length >= 2);
+    assert(
+      '7. Multi-Agent Explainable Action Plan',
+      sortedOk && explainOk,
+      `plans=${plans.length}, top=${plans[0]?.cluster} (${plans[0]?.priorityScore}/100)`
+    );
+
+    // 8. Shared Satellite Terrain Texture Builder
+    const texOk = ['sar', 'optical', 'hyperspectral'].every((mode) => {
+      const c = renderSatelliteTerrainCanvas({ size: 64, activeSatelliteLayer: mode, floodStageOffsetM: 0.5 });
+      const px = c.getContext('2d').getImageData(32, 32, 1, 1).data;
+      return px[3] === 255;
+    });
+    assert('8. Shared Terrain Texture Builder (SAR/Optical/HySIS)', texOk, 'All 3 EO spectral modes rendered');
+
+    // 9. Client-Side Edge CV Detector on Synthetic Disaster Scene
+    const synCanvas = document.createElement('canvas');
+    synCanvas.width = 320;
+    synCanvas.height = 180;
+    const sctx = synCanvas.getContext('2d');
+    sctx.fillStyle = '#0c4a6e';
+    sctx.fillRect(0, 0, 320, 180);
+    sctx.fillStyle = '#f97316';
+    sctx.fillRect(60, 50, 24, 24);
+    sctx.fillStyle = '#e2e8f0';
+    sctx.fillRect(170, 70, 68, 48);
+    const cvBoxes = detectObjectsInImage(synCanvas);
+    assert(
+      '9. Client-Side Edge CV Region Detector',
+      cvBoxes.length >= 2 && cvBoxes.every((b) => b.bbox.length === 4 && b.confidence > 0.5),
+      `detected=${cvBoxes.length} (${cvBoxes.map((b) => b.objectClass).join(', ')})`
+    );
+
+    // 10. GeoJSON / CSV Schema & IndexedDB Persistence
     const gj = buildGeoJson(calibrated.detections, { missionId: 'TEST' });
     const csv = buildCsv(calibrated.detections);
     const firstProps = gj.features[0]?.properties || {};
-    const hasFields =
+    const schemaOk =
       gj.type === 'FeatureCollection' &&
       'object_class' in firstProps &&
       'bounding_box' in firstProps &&
@@ -83,11 +163,18 @@
       'timestamp' in firstProps &&
       'positional_error_estimate' in firstProps &&
       csv.split('\n').length === calibrated.detections.length + 1;
-    assert('GeoJSON & CSV Schema Compliance', hasFields, `features=${gj.features.length}, csvLines=${csv.split('\n').length}`);
+
+    await cachePut(STORES.MISSIONS, { id: 'VERIFY_TEST', ok: true });
+    const cached = await cacheGet(STORES.MISSIONS, 'VERIFY_TEST');
+    assert(
+      '10. GeoJSON/CSV Schema & IndexedDB Edge Cache',
+      schemaOk && cached?.ok === true,
+      `features=${gj.features.length}, csvLines=${csv.split('\n').length}, idbOk=${Boolean(cached?.ok)}`
+    );
 
     const allPassed = results.every((r) => r.passed);
     statusEl.innerHTML = allPassed
-      ? '<span class="pass">ALL CHECKS PASSED</span>'
+      ? `<span class="pass">ALL ${results.length} CHECKS PASSED</span>`
       : '<span class="fail">SOME CHECKS FAILED</span>';
 
     logEl.textContent = results
@@ -95,10 +182,10 @@
       .join('\n') +
       '\n\n--- Per-Object Georef Breakdown ---\n' +
       calibrated.detections
-        .map((d) => `${d.objectId} (F${d.frameIndex}) bbox=${JSON.stringify(d.bbox)} truth=[${d.truthEnu.map(v=>v.toFixed(1)).join(',')}] est=[${d.enu.map(v=>v.toFixed(1)).join(',')}] err=${d.actualErrorM}m`)
+        .map((d) => `${d.objectId} (${d.objectClass}, F${d.frameIndex}) err=${d.actualErrorM}m est=±${d.positionalErrorEstimateM}m`)
         .join('\n');
 
-    window.__VERIFY_RESULTS__ = { allPassed, results };
+    window.__VERIFY_RESULTS__ = { allPassed, total: results.length, results };
   </script>
 </body>
 </html>
